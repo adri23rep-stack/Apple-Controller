@@ -108,6 +108,27 @@ struct RemotePlaybackOption: Decodable {
     }
 }
 
+struct RemoteVisionStatus: Decodable {
+    let active: Bool
+    let version: String
+    let flow: Bool
+    let flowState: String
+    let quality: String
+    let fps: Double?
+    let gpu: Double?
+    let live: Bool
+    let bufferMode: String
+    let bufferTarget: Int
+    let bufferActual: Double?
+    let image: Bool
+    let brightness: Int
+    let contrast: Int
+    let saturation: Int
+    let temperature: Int
+    let sharpness: Int
+    let hdrSignal: Bool
+}
+
 struct RemotePlaybackOptions: Decodable {
     let active: Bool
     let generation: Int
@@ -487,6 +508,19 @@ final class RemoteClient: ObservableObject {
 
     func cancelBrowse() {
         browseWork?.cancel()
+    }
+
+    // MARK: LumaVision (paired local LumaLink, no new listener)
+    func visionStatus() async throws -> RemoteVisionStatus {
+        guard connected, let token = authToken else { throw RemoteError.unavailable }
+        let data = try await api("vision/status", payload: [:], token: token)
+        return try JSONDecoder().decode(RemoteVisionStatus.self, from: data)
+    }
+
+    func visionControl(_ action: String, value: Any) async throws -> RemoteVisionStatus {
+        guard connected, let token = authToken else { throw RemoteError.unavailable }
+        let data = try await api("vision/control", payload: ["action": action, "value": value], token: token)
+        return try JSONDecoder().decode(RemoteVisionStatus.self, from: data)
     }
 
     // MARK: Audio, subtitle and actual service source choices on the PC
