@@ -38,6 +38,7 @@ struct RemoteScreen: View {
     @State private var catalogVisible = false
     @State private var catalogProvider: String? = nil
     @State private var settingsVisible = false
+    @State private var visionVisible = false
     @State private var youtubeVisible = false
     @State private var qrVisible = false
 
@@ -117,6 +118,11 @@ struct RemoteScreen: View {
             .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $visionVisible) {
+            LumaVisionRemoteScreen(remote: remote)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $settingsVisible) {
             DesktopSettingsScreen(remote: remote, changePC: {
                 remote.changePC()
@@ -152,7 +158,7 @@ struct RemoteScreen: View {
     }
 
     private var topActions: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 9) {
             topCircle("arrow.up.left.and.arrow.down.right", label: "Pantalla completa") {
                 remote.send("fullscreen") // Windows SDL F11 or foreground browser fullscreen
             }
@@ -163,6 +169,7 @@ struct RemoteScreen: View {
             topCircle("magnifyingglass", label: "Buscar") {
                 searchVisible = true
             }
+            topCircle("sparkles.tv", label: "LumaVision") { visionVisible = true }
             topCircle("gearshape", label: "Ajustes") {
                 settingsVisible = true
             }
@@ -467,5 +474,89 @@ struct RemoteScreen: View {
 
     private func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
         UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+}
+
+
+private struct LumaVisionRemoteScreen: View {
+    @ObservedObject var remote: RemoteClient
+    @Environment(\.dismiss) private var dismiss
+    @State private var state: RemoteVisionStatus?
+    @State private var busy = false
+    @State private var error = ""
+    var body: some View {
+        NavigationStack {
+            List {
+                if let state {
+                    Section("Reproducción") {
+                        Text(state.active ? "Catálogo activo" : "Reproduce contenido en la PC")
+                        Text(state.flowState).font(.caption).foregroundStyle(.secondary)
+                        if let fps = state.fps { LabeledContent("Dibujos por segundo", value: String(format: "%.1f", fps)) }
+                        if let gpu = state.gpu { LabeledContent("GPU del equipo", value: String(format: "%.0f%%", gpu)) }
+                    }
+                    Section("Generación de fotogramas") {
+                        Toggle("Interpolación 2×", isOn: Binding(get: { state.flow }, set: { change("flow", $0) })).disabled(!state.active || busy)
+                        Picker("Calidad", selection: Binding(get: { state.quality }, set: { change("quality", $0) })) {
+                            Text("Automática").tag("auto")
+                            Text("Rendimiento").tag("performance")
+                            Text("Mayor detalle").tag("quality")
+                        }.disabled(!state.active || busy)
+                    }
+                    Section("TV en vivo · próximo canal") {
+                        Picker("Búfer", selection: Binding(get: { state.bufferMode }, set: { change("buffer", $0) })) {
+                            Text("Original").tag("original")
+                            Text("Adaptativo").tag("auto")
+                            Text("8 segundos").tag("8")
+                            Text("15 segundos").tag("15")
+                            Text("25 segundos").tag("25")
+                        }.disabled(busy)
+                        LabeledContent("Objetivo", value: state.bufferTarget == 0 ? "Original" : "\(state.bufferTarget) s")
+                        if let ahead = state.bufferActual { LabeledContent("Búfer disponible", value: String(format: "%.1f s", ahead)) }
+                        Text("Los cambios se aplican al abrir el siguiente canal compatible.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Section("Imagen SDR") {
+                        Toggle("Ajustes de imagen", isOn: Binding(get: { state.image }, set: { change("image", $0) })).disabled(!state.active || busy)
+                        HStack {
+                            ForEach(["original","cinema","vivid","night"], id: \.self) { mode in
+                                Button(["original":"Original","cinema":"Cine","vivid":"Vívido","night":"Noche"][mode] ?? mode) { change("preset", mode) }
+                                    .buttonStyle(.borderless)
+                            }
+                        }.disabled(!state.active || busy)
+                        adjustment("Brillo", "brightness", state.brightness, 70...130)
+                        adjustment("Contraste", "contrast", state.contrast, 70...140)
+                        adjustment("Saturación", "saturation", state.saturation, 0...150)
+                        adjustment("Temperatura", "temperature", state.temperature, -20...20)
+                        adjustment("Nitidez", "sharpness", state.sharpness, 0...50)
+                        Text("HDR y RTX nativos se controlan desde NVIDIA App y Windows. Los filtros SDR se suspenden con HDR o interpolación.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                if busy { ProgressView() }
+                if !error.isEmpty { Text(error).foregroundStyle(.orange).font(.caption) }
+                Button("Actualizar estado") { Task { await refresh() } }.disabled(busy)
+            }
+            .navigationTitle("LumaVision")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Cerrar") { dismiss() } } }
+            .task { await refresh() }
+        }
+    }
+    private func adjustment(_ title: String, _ key: String, _ value: Int, _ bounds: ClosedRange<Int>) -> some View {
+        Stepper("\(title): \(value)", onIncrement: { change(key, min(bounds.upperBound, value + 5)) }, onDecrement: { change(key, max(bounds.lowerBound, value - 5)) })
+            .disabled(busy || state?.active != true || state?.hdrSignal == true)
+    }
+    @MainActor private func refresh() async {
+        guard !busy else { return }
+        busy = true; defer { busy = false }
+        do { state = try await remote.visionStatus(); error = "" }
+        catch { self.error = "No se pudo consultar LumaVision. Comprueba que la PC tiene Beta 1 y está enfocada." }
+    }
+    private func change(_ action: String, _ value: Any) {
+        guard !busy else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { state = try await remote.visionControl(action, value: value); error = "" }
+            catch { self.error = "No se pudo aplicar el cambio. Actualiza el estado." }
+        }
     }
 }
